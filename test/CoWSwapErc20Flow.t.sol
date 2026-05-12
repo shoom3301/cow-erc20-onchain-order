@@ -189,3 +189,35 @@ contract CoWSwapErc20FlowCreateOrderValidationsTest is CoWSwapErc20FlowTestBase 
         flow.createOrder(order);
     }
 }
+
+contract CoWSwapErc20FlowTokenQuirksTest is CoWSwapErc20FlowTestBase {
+    function test_usdtStyleToken_succeeds() public {
+        MockERC20NoReturn weird = new MockERC20NoReturn();
+        weird.mint(USER, 1 ether);
+        vm.prank(USER);
+        weird.approve(address(flow), 1 ether);
+
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        order.sellToken = IERC20(address(weird));
+
+        vm.prank(USER);
+        flow.createOrder(order);
+
+        assertEq(weird.balanceOf(address(flow)), 1 ether);
+        assertEq(weird.allowance(address(flow), VAULT_RELAYER), type(uint256).max);
+    }
+
+    function test_feeOnTransferToken_reverts() public {
+        MockERC20FoT fot = new MockERC20FoT();
+        fot.mint(USER, 1 ether);
+        vm.prank(USER);
+        fot.approve(address(flow), 1 ether);
+
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        order.sellToken = IERC20(address(fot));
+
+        vm.prank(USER);
+        vm.expectRevert(ICoWSwapErc20Flow.SellTokenTransferIncomplete.selector);
+        flow.createOrder(order);
+    }
+}
