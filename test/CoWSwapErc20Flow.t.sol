@@ -147,3 +147,45 @@ contract CoWSwapErc20FlowCreateOrderTest is CoWSwapErc20FlowTestBase {
         assertEq(flow.isValidSignature(hash, ""), GPv2EIP1271.MAGICVALUE);
     }
 }
+
+contract CoWSwapErc20FlowCreateOrderValidationsTest is CoWSwapErc20FlowTestBase {
+    function test_zeroSellAmount_reverts() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        order.sellAmount = 0;
+
+        vm.prank(USER);
+        vm.expectRevert(ICoWSwapErc20Flow.NotAllowedZeroSellAmount.selector);
+        flow.createOrder(order);
+    }
+
+    function test_pastValidTo_reverts() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        vm.warp(uint256(order.validTo) + 1);
+
+        vm.prank(USER);
+        vm.expectRevert(ICoWSwapErc20Flow.OrderIsAlreadyExpired.selector);
+        flow.createOrder(order);
+    }
+
+    function test_receiverZero_reverts() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        order.receiver = address(0);
+        _fundAndApprove(USER, order.sellAmount);
+
+        vm.prank(USER);
+        vm.expectRevert(Erc20FlowOrder.ReceiverMustBeSet.selector);
+        flow.createOrder(order);
+    }
+
+    function test_duplicateOrderHash_reverts() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        _fundAndApprove(USER, order.sellAmount * 2);
+
+        vm.prank(USER);
+        bytes32 hash = flow.createOrder(order);
+
+        vm.prank(USER);
+        vm.expectRevert(abi.encodeWithSelector(ICoWSwapErc20Flow.OrderIsAlreadyOwned.selector, hash));
+        flow.createOrder(order);
+    }
+}
