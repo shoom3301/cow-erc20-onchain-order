@@ -221,3 +221,22 @@ contract CoWSwapErc20FlowTokenQuirksTest is CoWSwapErc20FlowTestBase {
         flow.createOrder(order);
     }
 }
+
+contract CoWSwapErc20FlowIsValidSignatureTest is CoWSwapErc20FlowTestBase {
+    function test_unknownOrder_returnsFailure() public {
+        assertEq(flow.isValidSignature(bytes32(uint256(0xDEAD)), ""), bytes4(type(uint32).max));
+    }
+
+    function test_expiredOrder_returnsFailure() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        _fundAndApprove(USER, order.sellAmount);
+        vm.prank(USER);
+        bytes32 hash = flow.createOrder(order);
+
+        vm.warp(uint256(order.validTo) + 1);
+        assertEq(flow.isValidSignature(hash, ""), bytes4(type(uint32).max));
+    }
+
+    // Invalidated-state coverage lives in the invalidateOrder tests (next task) because
+    // they're the only path that writes INVALIDATED_OWNER.
+}
