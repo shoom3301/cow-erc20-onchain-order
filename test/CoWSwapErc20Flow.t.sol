@@ -240,3 +240,35 @@ contract CoWSwapErc20FlowIsValidSignatureTest is CoWSwapErc20FlowTestBase {
     // Invalidated-state coverage lives in the invalidateOrder tests (next task) because
     // they're the only path that writes INVALIDATED_OWNER.
 }
+
+contract CoWSwapErc20FlowInvalidateOrderTest is CoWSwapErc20FlowTestBase {
+    function _createOrder() internal returns (Erc20FlowOrder.Data memory order, bytes32 hash) {
+        order = _baseOrder();
+        _fundAndApprove(USER, order.sellAmount);
+        vm.prank(USER);
+        hash = flow.createOrder(order);
+    }
+
+    function test_ownerCancel_emitsInvalidationAndRefunds() public {
+        (Erc20FlowOrder.Data memory order, bytes32 hash) = _createOrder();
+
+        // Expected orderUid for event assertion.
+        bytes memory orderUid = new bytes(GPv2Order.UID_LENGTH);
+        GPv2Order.packOrderUidParams(orderUid, hash, address(flow), type(uint32).max);
+
+        vm.expectEmit(false, false, false, true, address(flow));
+        emit OrderInvalidation(orderUid);
+
+        vm.prank(USER);
+        flow.invalidateOrder(order);
+
+        assertEq(sellToken.balanceOf(USER), order.sellAmount, "full refund expected");
+        assertEq(sellToken.balanceOf(address(flow)), 0);
+
+        (address owner_, ) = flow.orders(hash);
+        assertEq(owner_, Erc20FlowOrder.INVALIDATED_OWNER);
+
+        // After invalidation, isValidSignature must return failure even though validTo is in the future.
+        assertEq(flow.isValidSignature(hash, ""), bytes4(type(uint32).max));
+    }
+}
