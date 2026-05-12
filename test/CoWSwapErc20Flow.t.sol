@@ -272,3 +272,95 @@ contract CoWSwapErc20FlowInvalidateOrderTest is CoWSwapErc20FlowTestBase {
         assertEq(flow.isValidSignature(hash, ""), bytes4(type(uint32).max));
     }
 }
+
+contract CoWSwapErc20FlowInvalidateOrderExtraTest is CoWSwapErc20FlowTestBase {
+    address constant SAMARITAN = address(0xC0DE);
+
+    function _createOrder() internal returns (Erc20FlowOrder.Data memory order, bytes32 hash) {
+        order = _baseOrder();
+        _fundAndApprove(USER, order.sellAmount);
+        vm.prank(USER);
+        hash = flow.createOrder(order);
+    }
+
+    function test_expiredOrder_anyoneCanRefund_emitsRefund() public {
+        (Erc20FlowOrder.Data memory order, bytes32 hash) = _createOrder();
+        vm.warp(uint256(order.validTo) + 1);
+
+        bytes memory orderUid = new bytes(GPv2Order.UID_LENGTH);
+        GPv2Order.packOrderUidParams(orderUid, hash, address(flow), type(uint32).max);
+
+        vm.expectEmit(true, false, false, true, address(flow));
+        emit OrderRefund(orderUid, SAMARITAN);
+
+        vm.prank(SAMARITAN);
+        flow.invalidateOrder(order);
+
+        // Refund goes to the original owner (USER), not to SAMARITAN.
+        assertEq(sellToken.balanceOf(USER), order.sellAmount);
+        assertEq(sellToken.balanceOf(SAMARITAN), 0);
+    }
+
+    function test_partialFill_refundIsRemainder() public {
+        (Erc20FlowOrder.Data memory order, bytes32 hash) = _createOrder();
+
+        bytes memory orderUid = new bytes(GPv2Order.UID_LENGTH);
+        GPv2Order.packOrderUidParams(orderUid, hash, address(flow), type(uint32).max);
+
+        // Simulate a partial fill of 30% by the settlement contract.
+        uint256 filled = (order.sellAmount * 3) / 10;
+        settlement.setFilled(orderUid, filled);
+        // Simulate the settlement having pulled `filled` sellToken from the flow contract.
+        vm.prank(address(flow));
+        sellToken.transfer(address(0xFEED), filled);
+
+        vm.prank(USER);
+        flow.invalidateOrder(order);
+
+        assertEq(sellToken.balanceOf(USER), order.sellAmount - filled);
+    }
+
+    function test_nonOwner_whileTradable_reverts() public {
+        (Erc20FlowOrder.Data memory order, bytes32 hash) = _createOrder();
+        vm.prank(SAMARITAN);
+        vm.expectRevert(abi.encodeWithSelector(ICoWSwapErc20Flow.NotAllowedToInvalidateOrder.selector, hash));
+        flow.invalidateOrder(order);
+    }
+
+    function test_doubleInvalidate_reverts() public {
+        (Erc20FlowOrder.Data memory order, bytes32 hash) = _createOrder();
+        vm.prank(USER);
+        flow.invalidateOrder(order);
+
+        vm.prank(USER);
+        vm.expectRevert(abi.encodeWithSelector(ICoWSwapErc20Flow.NotAllowedToInvalidateOrder.selector, hash));
+        flow.invalidateOrder(order);
+    }
+
+    function test_unknownOrder_reverts() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        // Not created — orders[hash].owner == NO_OWNER.
+        GPv2Order.Data memory cow = Erc20FlowOrder.toCoWSwapOrder(order);
+        bytes32 hash = GPv2Order.hash(cow, CoWSwapEip712.domainSeparator(address(settlement)));
+
+        vm.prank(USER);
+        vm.expectRevert(abi.encodeWithSelector(ICoWSwapErc20Flow.NotAllowedToInvalidateOrder.selector, hash));
+        flow.invalidateOrder(order);
+    }
+
+    function test_ignoringNotAllowed_skipsBadEntries() public {
+        // One valid order owned by USER, one bogus order whose hash isn't tracked.
+        (Erc20FlowOrder.Data memory good, ) = _createOrder();
+        Erc20FlowOrder.Data memory bogus = _baseOrder();
+        bogus.appData = bytes32(uint256(0xFFFF));
+
+        Erc20FlowOrder.Data[] memory batch = new Erc20FlowOrder.Data[](2);
+        batch[0] = good;
+        batch[1] = bogus;
+
+        vm.prank(USER);
+        flow.invalidateOrdersIgnoringNotAllowed(batch); // must not revert
+
+        assertEq(sellToken.balanceOf(USER), good.sellAmount);
+    }
+}
