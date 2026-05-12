@@ -32,3 +32,118 @@ contract CoWSwapErc20FlowConstructionTest is Test {
         assertEq(result, bytes4(type(uint32).max));
     }
 }
+
+// ----------------------------------------------------------------------
+// Shared base for createOrder / invalidateOrder tests
+// ----------------------------------------------------------------------
+
+abstract contract CoWSwapErc20FlowTestBase is Test, ICoWSwapOnchainOrders, ICoWSwapErc20FlowEvents {
+    address constant VAULT_RELAYER = address(0xDEADBEEF);
+    address constant USER          = address(0xAAAA);
+    address constant RECEIVER      = address(0xBBBB);
+
+    MockSettlement   settlement;
+    CoWSwapErc20Flow flow;
+    MockERC20        sellToken;
+    MockERC20        buyToken;
+
+    function setUp() public virtual {
+        settlement = new MockSettlement(VAULT_RELAYER);
+        flow       = new CoWSwapErc20Flow(settlement);
+        sellToken  = new MockERC20();
+        buyToken   = new MockERC20();
+    }
+
+    function _baseOrder() internal view returns (Erc20FlowOrder.Data memory) {
+        return Erc20FlowOrder.Data({
+            sellToken: IERC20(address(sellToken)),
+            buyToken:  IERC20(address(buyToken)),
+            receiver:  RECEIVER,
+            sellAmount: 1 ether,
+            buyAmount:  2_000_000,
+            appData:    bytes32(uint256(0x42)),
+            validTo:    uint32(block.timestamp + 30 minutes),
+            partiallyFillable: false,
+            quoteId:    int64(123)
+        });
+    }
+
+    function _fundAndApprove(address user, uint256 amount) internal {
+        sellToken.mint(user, amount);
+        vm.prank(user);
+        sellToken.approve(address(flow), amount);
+    }
+}
+
+contract CoWSwapErc20FlowCreateOrderTest is CoWSwapErc20FlowTestBase {
+    function test_createOrder_pullsSellAmountFromCaller() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        _fundAndApprove(USER, order.sellAmount);
+
+        vm.prank(USER);
+        flow.createOrder(order);
+
+        assertEq(sellToken.balanceOf(USER), 0);
+        assertEq(sellToken.balanceOf(address(flow)), order.sellAmount);
+    }
+
+    function test_createOrder_storesOwnerAndValidTo() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        _fundAndApprove(USER, order.sellAmount);
+
+        vm.prank(USER);
+        bytes32 hash = flow.createOrder(order);
+
+        (address owner_, uint32 validTo_) = flow.orders(hash);
+        assertEq(owner_, USER);
+        assertEq(uint256(validTo_), uint256(order.validTo));
+    }
+
+    function test_createOrder_returnsCorrectOrderHash() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        _fundAndApprove(USER, order.sellAmount);
+
+        GPv2Order.Data memory cow = Erc20FlowOrder.toCoWSwapOrder(order);
+        bytes32 expected = GPv2Order.hash(cow, CoWSwapEip712.domainSeparator(address(settlement)));
+
+        vm.prank(USER);
+        bytes32 actual = flow.createOrder(order);
+
+        assertEq(actual, expected);
+    }
+
+    function test_createOrder_approvesVaultRelayerOnce() public {
+        Erc20FlowOrder.Data memory order1 = _baseOrder();
+        Erc20FlowOrder.Data memory order2 = _baseOrder();
+        order2.appData = bytes32(uint256(0x43)); // differentiate hash
+
+        _fundAndApprove(USER, order1.sellAmount + order2.sellAmount);
+
+        // Approval is zero before the first order.
+        assertEq(sellToken.allowance(address(flow), VAULT_RELAYER), 0);
+
+        vm.prank(USER);
+        flow.createOrder(order1);
+        assertEq(sellToken.allowance(address(flow), VAULT_RELAYER), type(uint256).max);
+        assertTrue(flow.approvedSellTokens(IERC20(address(sellToken))));
+
+        // Drain allowance to prove the second order does NOT re-approve.
+        vm.prank(address(flow));
+        sellToken.approve(VAULT_RELAYER, 0);
+
+        vm.prank(USER);
+        flow.createOrder(order2);
+        assertEq(sellToken.allowance(address(flow), VAULT_RELAYER), 0,
+            "second order for the same token must skip approve");
+    }
+
+    function test_createOrder_isValidSignature_returnsMagic() public {
+        Erc20FlowOrder.Data memory order = _baseOrder();
+        _fundAndApprove(USER, order.sellAmount);
+
+        vm.prank(USER);
+        bytes32 hash = flow.createOrder(order);
+
+        assertEq(flow.isValidSignature(hash, ""), GPv2EIP1271.MAGICVALUE);
+    }
+}
